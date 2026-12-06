@@ -42,16 +42,41 @@ LOG=/var/log/kali-setup.log
 #  END OF CONFIG
 # ============================================================================
 
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.3.0"
 
 ALL_MODULES=(base vm pimp tools links guide doubleagent firefox extras)
 
-C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_B=$'\e[34m'; C_0=$'\e[0m'
+C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_B=$'\e[34m'; C_D=$'\e[2m'; C_BOLD=$'\e[1m'; C_0=$'\e[0m'
 info() { echo "${C_B}[*]${C_0} $*" | tee -a "$LOG"; }
 ok()   { echo "${C_G}[+]${C_0} $*" | tee -a "$LOG"; }
 warn() { echo "${C_Y}[!]${C_0} $*" | tee -a "$LOG"; }
 err()  { echo "${C_R}[-]${C_0} $*" | tee -a "$LOG"; }
 FAILED=()
+
+run() {
+  # run "<label>" <cmd...>: runs a command with output to the log and shows a live
+  # spinner with elapsed time and the latest log line, so you can see it is working.
+  local label=$1; shift
+  local start=$SECONDS rc
+  echo "[run] $label" >> "$LOG"
+  if [[ ! -t 1 ]]; then
+    "$@" >>"$LOG" 2>&1; rc=$?
+  else
+    "$@" >>"$LOG" 2>&1 &
+    local pid=$! i=0 spin='|/-\' last cols width
+    while kill -0 "$pid" 2>/dev/null; do
+      cols=$(tput cols 2>/dev/null || echo 100)
+      width=$(( cols - ${#label} - 16 )); (( width < 10 )) && width=10
+      last=$(tail -n1 "$LOG" 2>/dev/null | tr -d '\r' | tr -cd '[:print:]')
+      printf '\r\e[K%s %s %s %s' "${C_B}${spin:i++%4:1}${C_0}" "$label" "${C_D}[$((SECONDS - start))s]" "${last:0:$width}${C_0}"
+      sleep 0.5
+    done
+    wait "$pid"; rc=$?
+    printf '\r\e[K'
+  fi
+  if (( rc == 0 )); then ok "$label ${C_D}($((SECONDS - start))s)${C_0}"; fi
+  return $rc
+}
 
 if [[ $EUID -ne 0 ]]; then
   echo "Please run with sudo: sudo $0 $*"; exit 1
@@ -64,7 +89,7 @@ REAL_HOME="$(getent passwd "$REAL_USER" | cut -d: -f6)"
 as_user() { sudo -u "$REAL_USER" -H "$@"; }
 
 export DEBIAN_FRONTEND=noninteractive
-APT_OPTS=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+APT_OPTS=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Progress-Fancy=0)
 
 apt_install() {
   # installs only what is missing and skips packages that do not exist
@@ -74,17 +99,17 @@ apt_install() {
     if apt-cache show "$p" &>/dev/null; then missing+=("$p"); else warn "Package not in repo: $p"; fi
   done
   ((${#missing[@]})) || return 0
-  info "apt install ${missing[*]}"
-  apt-get install "${APT_OPTS[@]}" "${missing[@]}" >>"$LOG" 2>&1 || { err "apt install failed: ${missing[*]}"; return 1; }
+  run "apt install (${#missing[@]}): ${missing[*]:0:6}$( ((${#missing[@]} > 6)) && echo ' ...')" \
+      apt-get install "${APT_OPTS[@]}" "${missing[@]}" || { err "apt install failed: ${missing[*]}"; return 1; }
 }
 
 git_sync() {
   # git_sync <url> <dest>: clone or update
   local url=$1 dst=$2
   if [[ -d "$dst/.git" ]]; then
-    git -C "$dst" pull --ff-only -q >>"$LOG" 2>&1 && ok "updated: $dst" || warn "pull failed: $dst"
+    run "git pull $(basename "$dst")" git -C "$dst" pull --ff-only -q || warn "pull failed: $dst"
   else
-    git clone -q --depth 1 "$url" "$dst" >>"$LOG" 2>&1 && ok "cloned: $dst" || { err "clone failed: $url"; return 1; }
+    run "git clone $(basename "$dst")" git clone -q --depth 1 "$url" "$dst" || { err "clone failed: $url"; return 1; }
   fi
 }
 
@@ -98,6 +123,7 @@ gh_latest() {
         | jq -r --arg rx "$rx" '.assets[] | select(.name|test($rx)) | .browser_download_url' | head -n1)
   if [[ -z "$url" || "$url" == null ]]; then err "no asset /$rx/ in $repo"; return 1; fi
   mkdir -p "$(dirname "$dst")"
+  echo -ne "${C_D}    downloading $(basename "$dst") ...${C_0}\r"
   curl -fsSL -o "$dst" "$url" && ok "downloaded: $(basename "$dst")  ($repo)" || { err "download failed: $url"; return 1; }
 }
 
@@ -116,8 +142,7 @@ pipx_install() {
   # pipx_install <name> [spec]   as the real user, so it ends up in ~/.local/bin
   local name=$1 spec=${2:-$1}
   as_user pipx list --short 2>/dev/null | grep -qi "^$name " && return 0
-  info "pipx install $spec"
-  as_user pipx install "$spec" >>"$LOG" 2>&1 && ok "pipx: $name" || { err "pipx failed: $spec"; return 1; }
+  run "pipx install $name" as_user pipx install "$spec" || { err "pipx failed: $spec"; return 1; }
 }
 
 append_once() {
@@ -142,8 +167,9 @@ link_opt() {
 # ---------------------------------------------------------------- base
 mod_base() {
   info "== base: update + core packages =="
-  apt-get update >>"$LOG" 2>&1
-  apt-get full-upgrade "${APT_OPTS[@]}" >>"$LOG" 2>&1 || warn "full-upgrade had errors, see $LOG"
+  run "apt update" apt-get update
+  info "Full upgrade can take 10-30 minutes on a fresh VM. The line below shows live progress."
+  run "apt full-upgrade" apt-get full-upgrade "${APT_OPTS[@]}" || warn "full-upgrade had errors, see $LOG"
   apt_install git curl wget jq unzip p7zip-full build-essential dkms "linux-headers-$(uname -r)" \
               pipx python3-venv golang-go tmux rlwrap xclip ntpsec-ntpdate chrony \
               seclists wordlists
@@ -151,7 +177,7 @@ mod_base() {
   # unpack rockyou
   [[ -f /usr/share/wordlists/rockyou.txt.gz && ! -f /usr/share/wordlists/rockyou.txt ]] && \
     gunzip -k /usr/share/wordlists/rockyou.txt.gz && ok "rockyou.txt unpacked"
-  apt-get autoremove -y >>"$LOG" 2>&1
+  run "apt autoremove" apt-get autoremove -y
 }
 
 # ---------------------------------------------------------------- vm
@@ -232,7 +258,7 @@ vm_vbox() {
     apt-get purge -y 'virtualbox-guest-*' >>"$LOG" 2>&1
     mkdir -p /media/vboxga
     mountpoint -q /media/vboxga || mount -o ro /dev/cdrom /media/vboxga 2>>"$LOG" || { err "No Guest Additions CD inserted"; return 1; }
-    sh /media/vboxga/VBoxLinuxAdditions.run --nox11 >>"$LOG" 2>&1
+    run "VBoxLinuxAdditions.run (builds kernel modules)" sh /media/vboxga/VBoxLinuxAdditions.run --nox11
     umount /media/vboxga
     ok "Guest Additions installed from ISO (version must match the host VirtualBox)"
   else
@@ -328,7 +354,7 @@ mod_tools() {
 
   # --- Web
   git_sync https://github.com/ticarpi/jwt_tool "$OPT/web/jwt_tool"
-  [[ -d "$OPT/web/jwt_tool/.venv" ]] || { python3 -m venv "$OPT/web/jwt_tool/.venv" && "$OPT/web/jwt_tool/.venv/bin/pip" install -q -r "$OPT/web/jwt_tool/requirements.txt" >>"$LOG" 2>&1; }
+  [[ -d "$OPT/web/jwt_tool/.venv" ]] || { python3 -m venv "$OPT/web/jwt_tool/.venv" && run "pip deps jwt_tool" "$OPT/web/jwt_tool/.venv/bin/pip" install -q -r "$OPT/web/jwt_tool/requirements.txt"; }
   cat > /usr/local/bin/jwt_tool <<EOF
 #!/bin/sh
 exec $OPT/web/jwt_tool/.venv/bin/python $OPT/web/jwt_tool/jwt_tool.py "\$@"
@@ -388,7 +414,7 @@ mod_guide() {
   local r; for r in vladko312/SSTImap dolevf/graphw00f; do
     local d="$OPT/web/${r#*/}"
     git_sync "https://github.com/$r" "$d" || continue
-    [[ -d "$d/.venv" ]] || { python3 -m venv "$d/.venv" && "$d/.venv/bin/pip" install -q -r "$d/requirements.txt" >>"$LOG" 2>&1; }
+    [[ -d "$d/.venv" ]] || { python3 -m venv "$d/.venv" && run "pip deps ${r#*/}" "$d/.venv/bin/pip" install -q -r "$d/requirements.txt"; }
   done
   # Databases (04.x)
   apt_install mongodb-clients sqlite3 odat
@@ -707,14 +733,22 @@ while [[ $# -gt 0 ]]; do
 done
 
 echo "=== kali-setup $(date '+%F %T') user=$REAL_USER modules=${SELECTED[*]} ===" >> "$LOG"
+TOTAL=${#SELECTED[@]}; N=0; T0=$SECONDS
+echo "${C_BOLD}kali-setup v$SCRIPT_VERSION${C_0}  user=$REAL_USER  modules: ${SELECTED[*]}"
+echo "${C_D}Full log: $LOG  (live: sudo tail -f $LOG)${C_0}"
 for m in "${SELECTED[@]}"; do
+  N=$((N + 1)); MT=$SECONDS
+  echo
+  echo "${C_BOLD}${C_B}======== [$N/$TOTAL] $m ========${C_0}"
   if declare -F "mod_$m" >/dev/null; then
     "mod_$m" || { FAILED+=("$m"); err "Module $m finished with errors"; }
+    echo "${C_D}    module $m took $((SECONDS - MT))s${C_0}"
   else
     err "Unknown module: $m"
   fi
 done
 
 echo
+info "Total runtime: $(( (SECONDS - T0) / 60 ))m $(( (SECONDS - T0) % 60 ))s"
 if ((${#FAILED[@]})); then err "Errors in: ${FAILED[*]}  (details: $LOG)"; else ok "All done. Log: $LOG"; fi
 warn "Now: REBOOT, then take a snapshot 'Clean - $(date +%F)'."
