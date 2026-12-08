@@ -1,204 +1,204 @@
-# Handbuch & Architekturkonzept: Zero-Trust Remote Kali Server
+# Handbook & Architecture Guide: Zero-Trust Remote Kali Server
 
-Nachschlagewerk und Setup-Guide, um einen dedizierten Kali-Server (Bare-Metal, Mini-PC, Homelab-Host oder Headless-VM) als hochverfügbaren, isolierten Pentest-Server zu betreiben. Der Arbeits- oder Windows-Rechner bleibt komplett sauber, KI-Agenten (Claude / Gemini) steuern den Server sicher per SSH fern, und es gibt kein VirtualBox-Gast-Erweiterungs-Gefummel mehr vor jedem Engagement.
+Reference handbook and setup guide for running a dedicated Kali server (bare-metal, mini-PC, homelab host, or headless VM) as an always-available, isolated pentest server. Your client machine stays 100% clean, AI agents (Claude / Gemini) control the server securely over SSH, and you eliminate VirtualBox Guest Additions breakage before every engagement.
 
-> **Automatisierung:** Die komplette Server-Einrichtung aus Kapitel 4 ist als Profil `--profile server` direkt in [kali-setup.sh](../kali-setup.sh) integriert (`docker`, `remote`, `firewall`, `tailscale` plus alle Standard-Pentest-Module).
-
----
-
-## 1. Voraussetzungen (Checkliste)
-
-### Zielsystem & Vorbereitung
-
-- **Dedizierter Kali-Host / Server:** Empfohlen mindestens 16 GB RAM und eine SSD (ab 256 GB), idealerweise per LAN-Kabel angebunden.
-- **Installation:** Kali Linux 64-bit Installer (Bare-Metal per USB-Stick oder als Server-VM); im Installer **XFCE** als Desktop wählen und **SSH-Server** aktivieren.
-- **Headless-Betrieb:** Sobald SSH und Tailscale laufen, werden Monitor und Tastatur nicht mehr benötigt.
-
-### Software & Accounts (kostenlos)
-
-- **Tailscale-Account:** Für das private Geräte-Netzwerk (Anmeldung z. B. über Google, Microsoft oder GitHub unter [tailscale.com](https://tailscale.com)).
-- **Auf dem Client (z. B. Windows / macOS / Linux):**
-  - Eingebauter OpenSSH-Client (in Windows 10/11, macOS und Linux vorinstalliert).
-  - Node.js (optional, falls MCP-Server für Claude Desktop / Gemini genutzt werden).
-  - Ein KI-Agent (z. B. Claude Desktop, Claude Code, Gemini CLI oder ein Editor wie VS Code / Cursor / Zed).
+> **Automation:** The complete server setup from Chapter 4 is built directly into [kali-setup.sh](../kali-setup.sh) via `--profile server` (`docker`, `remote`, `firewall`, `tailscale`, plus all standard pentest modules).
 
 ---
 
-## 2. Fernzugriff über Tailscale (auch hinter DS-Lite / CGNAT)
+## 1. Prerequisites (Checklist)
 
-### Das Problem bei privaten Internetanschlüssen (DS-Lite / CGNAT)
+### Target Host & Preparation
 
-Viele Kabel- und Glasfaseranschlüsse nutzen Dual-Stack Lite (DS-Lite) oder Carrier-Grade NAT (CGNAT):
+- **Dedicated Kali host / server:** Recommended minimum 16 GB RAM and a 256 GB+ SSD, ideally connected over Ethernet.
+- **Installation:** Kali Linux 64-bit installer (bare-metal USB or server VM); select **XFCE** as the desktop environment and enable the **SSH server** during installation.
+- **Headless operation:** Once SSH and Tailscale are running, monitor and keyboard are no longer required.
 
-- **IPv4:** Mehrere Kunden teilen sich eine öffentliche IPv4-Adresse. Klassisches Port-Forwarding im Router auf IPv4 funktioniert dann nicht, weil eingehende Anfragen bereits beim Provider blockiert werden.
-- **IPv6:** Jedes Gerät im Heimnetz erhält in der Regel eine eigene, öffentlich erreichbare IPv6-Adresse.
+### Software & Accounts (free)
 
-### Was macht Tailscale (und warum löst es das Problem)?
-
-Tailscale ist ein auf WireGuard basierendes „Zero-Config Mesh-VPN". Statt im Router Ports ins Internet zu öffnen, passiert Folgendes:
-
-1. **Kein offener Port nötig:** Auf dem Kali-Server und dem Client läuft im Hintergrund der Tailscale-Dienst. Beide halten eine ausgehende Verbindung zu den Koordinations-Servern von Tailscale.
-2. **Direktverbindung (IPv6 / NAT Traversal):** Sobald du dich von unterwegs verbindest, tauschen Client und Server ihre Adressdaten aus. Bei vorhandener IPv6-Konnektivität baut Tailscale automatisch einen direkten, Ende-zu-Ende-verschlüsselten WireGuard-Tunnel auf (Punkt-zu-Punkt, ohne Geschwindigkeitsverlust).
-3. **Fallback über NAT-Hole-Punching / DERP-Relays:** Selbst in restriktiven Netzen oder ohne IPv6 nutzt Tailscale „UDP Hole Punching", um CGNAT zu durchdringen. Blockiert eine strenge Firewall selbst das, leitet Tailscale den verschlüsselten Traffic über Relay-Server (DERP) weiter.
-4. **Feste interne IP:** Der Server bekommt im Tailscale-Netz eine feste IP im Format `100.x.y.z`, die sich nie ändert – unabhängig von wechselnden öffentlichen IPs.
+- **Tailscale account:** For your private mesh network (sign in via Google, Microsoft, or GitHub at [tailscale.com](https://tailscale.com)).
+- **On the client (Windows / macOS / Linux):**
+  - Built-in OpenSSH client (pre-installed on Windows 10/11, macOS, and Linux).
+  - Node.js (optional, if using MCP servers for Claude Desktop / Gemini).
+  - An AI agent (e.g. Claude Desktop, Claude Code, Gemini CLI, or an editor like VS Code / Cursor / Zed).
 
 ---
 
-## 3. Sonderfall: Zugriff von einem verwalteten Arbeitsrechner (nur SSH-Client & Browser)
+## 2. Remote Access via Tailscale (Including Behind DS-Lite / CGNAT)
 
-Auf einem streng verwalteten Firmen-Laptop hast du oft keine Admin-Rechte und darfst weder Tailscale noch einen VPN-Client installieren, hast aber das normale Terminal (`ssh`) und einen Browser.
+### The Residential ISP Problem (DS-Lite / CGNAT)
 
-Drei Wege – sortiert nach Einfachheit:
+Many cable and fiber connections use Dual-Stack Lite (DS-Lite) or Carrier-Grade NAT (CGNAT):
 
-### Weg A: Direkt per IPv6 über den Router (ohne Zusatzsoftware)
+- **IPv4:** Multiple subscribers share a single public IPv4 address. Traditional router port forwarding over IPv4 does not work because incoming packets are dropped at the ISP.
+- **IPv6:** Each device on the local network typically receives its own globally routable public IPv6 address.
 
-Wenn der Anschluss eine echte öffentliche IPv6-Adresse bietet, kannst du SSH (auf einem hohen, unauffälligen Port wie `54322`) per IPv6 freigeben – **aber nur mit SSH-Key-Authentifizierung (Passwort-Login strikt deaktiviert!).**
+### How Tailscale Solves This
 
-1. Im Router eine IPv6-Freigabe für den Kali-Server auf Port `54322` (TCP) einrichten.
-2. Vom Client verbinden:
+Tailscale is a WireGuard-based zero-config mesh VPN. Instead of exposing ports on your router to the public internet:
+
+1. **No open inbound ports required:** The Tailscale daemon runs in the background on both the Kali server and your client, maintaining outbound connections to Tailscale's coordination servers.
+2. **Direct peer-to-peer connection (IPv6 / NAT traversal):** When you connect remotely, client and server exchange endpoint information. When IPv6 connectivity is available, Tailscale automatically establishes a direct, end-to-end encrypted WireGuard tunnel (point-to-point, full speed).
+3. **NAT hole punching & DERP relay fallback:** Even on restrictive networks or IPv4-only hotel Wi-Fi, Tailscale uses UDP hole punching to traverse CGNAT. If a strict firewall blocks direct UDP entirely, Tailscale relays the encrypted traffic through its DERP servers so connectivity still works.
+4. **Stable private IP:** The server receives a permanent Tailscale IP in the `100.x.y.z` range that never changes, regardless of ISP IP rotations.
+
+---
+
+## 3. Special Case: Access from a Locked-Down Work Machine (SSH Client & Browser Only)
+
+On a strictly managed corporate laptop, you often have no admin privileges and cannot install Tailscale or a VPN client, but you do have the built-in terminal (`ssh`) and a web browser.
+
+Three options, ordered by simplicity:
+
+### Option A: Direct IPv6 SSH Through the Router (No Extra Software)
+
+If your connection provides a public IPv6 address, you can expose SSH (on a high, non-standard port such as `54322`) over IPv6 — **strictly with SSH key authentication only (password login disabled!).**
+
+1. In your router, add an IPv6 firewall rule allowing TCP port `54322` to the Kali server.
+2. Connect from the client:
 
    ```bash
-   ssh -p 54322 kali@<IPv6-des-Servers>
+   ssh -p 54322 kali@<server-ipv6-address>
    ```
 
-**Haken:** Funktioniert nur, wenn das Netzwerk, in dem der Client gerade hängt (z. B. Homeoffice-WLAN oder Handy-Hotspot), ebenfalls IPv6 unterstützt. Reine IPv4-Firmennetze können keine IPv6-Adressen ansprechen.
+**Caveat:** Only works when the client's current network (e.g. home Wi-Fi or mobile hotspot) also supports IPv6. IPv4-only corporate networks cannot reach IPv6 addresses.
 
-### Weg B: Portable „Tailscale SSH" im Browser (null Installation auf dem Client)
+### Option B: Portable Tailscale Web-SSH in the Browser (Zero Client Installation)
 
-Tailscale bringt eine **Tailscale Web-SSH Console** mit.
+Tailscale includes a **Tailscale Web-SSH Console**.
 
-Wenn auf dem Kali-Server Tailscale mit dem Flag `--ssh` gestartet wurde (macht das `tailscale`-Modul automatisch), kannst du im Browser `login.tailscale.com` öffnen, beim Server auf „SSH…" klicken, und es öffnet sich direkt im Browser-Tab ein vollwertiges Linux-Terminal. Keinerlei Rechte oder Installation auf dem Client nötig.
+When Tailscale on the Kali server was started with `--ssh` (done automatically by the `tailscale` module), simply open `login.tailscale.com` in your browser, click **SSH…** next to the server, and a full Linux terminal opens right in the browser tab — no privileges or local software required.
 
-### Weg C: Natives `ssh` + grafischer Desktop im Browser ohne Admin-Rechte
+### Option C: Native `ssh` + Browser GUI Without Admin Rights
 
-> **Was Weg C löst:** Weg A und Weg B geben dir nur ein **Text-Terminal**. Sobald du grafische Tools brauchst – Burp Suite, BloodHound, einen isolierten Browser – holt dir Weg C den **kompletten grafischen Kali-Desktop in einen Browser-Tab**, ohne dass auf dem Client irgendetwas installiert werden muss und ohne dass im Netz mehr sichtbar ist als eine einzelne SSH-Verbindung.
+> **What Option C solves:** Options A and B only give you a **text terminal**. Whenever you need graphical tools — Burp Suite, BloodHound, or an isolated browser — Option C brings the **entire graphical Kali desktop into a browser tab** without installing anything on the client and with only a single standard SSH connection visible on the network.
 
-**Die Idee in einem Satz:** Auf dem Kali-Server läuft ein Web-Desktop (KasmVNC) auf Port `8444`, der von außen per UFW gesperrt ist. Per **SSH-Port-Forwarding** („Tunnel") leitest du diesen Port durch die bestehende SSH-Verbindung auf deinen Client, sodass er dort unter `localhost:8444` erreichbar ist.
+**The idea in one sentence:** The Kali server runs a web desktop (KasmVNC) on port `8444`, blocked from external access by UFW. Using **SSH local port forwarding** (a tunnel), you forward that port through your SSH session so it appears on your client at `localhost:8444`.
 
-**Schritt für Schritt:**
+**Step by step:**
 
-1. **Voraussetzung:** Du hast eine SSH-Verbindung zum Server (z. B. über Weg A per IPv6 oder über einen Hotspot). KasmVNC ist installiert (Modul `remote`) und lauscht dort auf Port `8444`.
+1. **Prerequisite:** You have an SSH connection to the server (e.g. via Option A over IPv6 or a mobile hotspot). KasmVNC is installed (module `remote`) and listening on port `8444`.
 
-2. Im Terminal des Clients (keine Admin-Rechte nötig):
+2. In your client terminal (no admin rights needed):
 
    ```bash
-   ssh -L 8444:localhost:8444 kali@<IP-oder-IPv6-des-Servers>
+   ssh -L 8444:localhost:8444 kali@<server-ip-or-ipv6>
    ```
 
-   **Was der Befehl macht, Teil für Teil:**
-   - `-L` = **L**ocal Port Forwarding: baut einen Tunnel auf.
-   - `8444:` (das erste) = der Port **auf deinem Client**, der lokal geöffnet wird.
-   - `localhost:8444` = das Ziel **aus Sicht des Kali-Servers** (`localhost` ist der Server selbst, Port `8444` der KasmVNC-Web-Desktop).
-   - Gelesen also: „Alles, was auf meinem Client an Port `8444` ankommt, schiebe verschlüsselt durch SSH und liefere es auf dem Kali-Server an dessen eigenen Port `8444` aus."
+   **Breakdown of the command:**
+   - `-L` = **L**ocal port forwarding (creates the tunnel).
+   - `8444:` (first) = the local port opened **on your client**.
+   - `localhost:8444` = the destination **from the Kali server's perspective** (`localhost` is the server itself; port `8444` is KasmVNC).
+   - In plain English: "Take everything sent to port `8444` on my client, tunnel it encrypted through SSH, and deliver it to port `8444` on the Kali server."
 
-3. Solange dieses SSH-Fenster **offen bleibt**, steht der Tunnel. Jetzt im Browser öffnen:
+3. Keep that SSH window **open** so the tunnel stays alive, then open in your browser:
 
    ```
    https://localhost:8444
    ```
 
-4. Du hast im Browser-Tab deinen kompletten grafischen Kali-Desktop inkl. Burp Suite, isoliertem Browser, Zwischenablage und Datei-Upload/Download – ohne fremde Software auf dem Client.
+4. You now have a full graphical Kali desktop in a browser tab — including Burp Suite, isolated browser, clipboard sharing, and file upload/download — without running any third-party software on the client.
 
-**Warum das sauber und sicher ist:**
-- Nach außen entsteht nur **eine einzige ausgehende SSH-Verbindung** (kein RDP, kein VPN-Client, keine Installation).
-- Der GUI-Port `8444` ist per UFW im `zerotrust`-Modus **nur lokal bzw. über Tailscale** erreichbar – von außen oder im LAN kommt niemand direkt dran.
-- Schließt du das SSH-Fenster, ist der Tunnel sofort beendet.
+**Why this is clean and secure:**
+- On the wire, there is only **one outbound SSH connection** (no RDP, no VPN client, no installation).
+- In `zerotrust` mode, port `8444` is blocked by UFW externally and on the LAN — reachable only via Tailscale or an authenticated SSH tunnel.
+- Closing the SSH terminal immediately tears down the tunnel.
 
-> **Hinweis:** `localhost:8444` auf dem Client ist nur aktiv, **während** das SSH-Fenster offen ist. Schließt du es versehentlich, lädt der Browser-Tab ins Leere – dann einfach den `ssh -L …`-Befehl erneut starten.
+> **Note:** `localhost:8444` only works **while** the SSH session remains open. If you close it accidentally, simply re-run the `ssh -L …` command.
 
 ---
 
-## 4. Installation des Kali-Servers
+## 4. Installing the Kali Server
 
-Installiere Kali Linux (64-bit Installer) mit **XFCE** und aktiviertem **SSH-Server**. Danach einmal einloggen und das Setup starten.
+Install Kali Linux (64-bit installer) with **XFCE** and the **SSH server** enabled. Log in once and run the setup script.
 
-### 4.1 Empfohlen: Automatisch mit `kali-setup.sh --profile server`
+### 4.1 Recommended: Automated Setup with `kali-setup.sh --profile server`
 
-Im **CONFIG-Block** von [kali-setup.sh](../kali-setup.sh) bei Bedarf anpassen (`LAN_SUBNET`, `FIREWALL_MODE`, `KASM_VER`, `INSTALL_EXEGOL`, `UFW_ALLOW_TUN0`), dann starten:
+Adjust the **CONFIG block** in [kali-setup.sh](../kali-setup.sh) if needed (`LAN_SUBNET`, `FIREWALL_MODE`, `KASM_VER`, `INSTALL_EXEGOL`, `UFW_ALLOW_TUN0`), then run:
 
 ```bash
 chmod +x kali-setup.sh
 sudo ./kali-setup.sh --profile server
 ```
 
-Das `server`-Profil führt folgende Module in sinnvoller Reihenfolge aus:
+The `server` profile executes modules in this order:
 `base` → `pimp` → `docker` → `tools` → `links` → `guide` → `doubleagent` → `firefox` → `remote` → `firewall` → `extras` → `tailscale`
 
-- **Einzelne Server-Module nachziehen:** `sudo ./kali-setup.sh --only docker,remote,firewall,tailscale`
-- **Ohne pimpmykali:** `sudo ./kali-setup.sh --profile server --skip pimp`
-- **Warum `tailscale` ganz am Ende läuft:** So laufen alle langen APT-/Tool-Installationen komplett unbeaufsichtigt durch, und erst zum Schluss pausiert das Skript für den interaktiven Tailscale-Browser-Login.
+- **Run only server-specific modules:** `sudo ./kali-setup.sh --only docker,remote,firewall,tailscale`
+- **Skip pimpmykali:** `sudo ./kali-setup.sh --profile server --skip pimp`
+- **Why `tailscale` runs last:** All lengthy APT and tool installations run completely unattended first; only at the very end does the script pause for the interactive Tailscale browser login.
 
-**Nach dem Durchlauf (einmalig):**
-1. **Einmal ab-/anmelden oder neu starten** (damit die `docker`-Gruppe greift), danach testen: `docker run --rm hello-world && docker compose version`
-2. **Als normaler User einmalig `vncserver` starten:** Fragt nach User/Passwort für die KasmVNC-Weboberfläche (lauscht auf `:8444`).
-3. **Headless betreiben:** KEINEN lokalen User an der physischen Konsole/Monitor eingeloggt lassen, sonst bleibt Windows-RDP (XRDP) schwarz!
-4. **Tailscale-IP notieren:** `tailscale ip -4`
-5. **Client-SSH-Key & KI-Agenten einrichten** (Kapitel 5).
+**One-time post-install steps:**
+1. **Log out/in or reboot** so the `docker` group applies, then verify: `docker run --rm hello-world && docker compose version`
+2. **Run `vncserver` once as your normal user:** prompts for KasmVNC web UI credentials (listens on `:8444`).
+3. **Headless rule:** Do NOT leave a local user logged in on the physical console/monitor, or XRDP will show a black screen.
+4. **Note your Tailscale IP:** `tailscale ip -4`
+5. **Configure client SSH key & AI agent bridge** (Chapter 5).
 
 ---
 
-### 4.2 Was die einzelnen Server-Module im Detail tun (Referenz)
+### 4.2 Module Reference (What Each Server Module Does)
 
-#### Modul `remote`: XRDP (für RDP) und KasmVNC (für Browser-GUI)
+#### Module `remote`: XRDP (for RDP) & KasmVNC (for Browser GUI)
 
-- Installiert `openssh-server`, `xrdp`, `xorgxrdp`, `dbus-x11`, richtet `~/.xsession` mit `xfce4-session` ein, fügt `xrdp` zur Gruppe `ssl-cert` hinzu und aktiviert `xrdp` + `ssh`.
-- Lädt das KasmVNC-`.deb`-Paket für Kali (konfigurierbar über `KASM_VER`, mit automatischem Fallback auf das neueste GitHub-Release) herunter, installiert es und fügt deinen User zur Gruppe `ssl-cert` hinzu.
+- Installs `openssh-server`, `xrdp`, `xorgxrdp`, `dbus-x11`, writes `xfce4-session` to `~/.xsession`, adds `xrdp` to `ssl-cert`, and enables `xrdp` + `ssh`.
+- Downloads the KasmVNC `.deb` package for Kali (configurable via `KASM_VER`, with automatic fallback to the latest GitHub release), installs it, and adds your user to `ssl-cert`.
 
-> **Falls ein bestimmtes KasmVNC-Release 404 wirft:** Die Paket-Namen variieren pro Release (mal `kali_kali-rolling`, mal `bookworm`). Setze `KASM_VER="latest"` im CONFIG-Block oder prüfe [github.com/kasmtech/KasmVNC/releases](https://github.com/kasmtech/KasmVNC/releases).
+> **If a pinned KasmVNC release returns 404:** Asset filenames vary across releases (`kali_kali-rolling` vs. `bookworm`). Set `KASM_VER="latest"` in the CONFIG block or check [github.com/kasmtech/KasmVNC/releases](https://github.com/kasmtech/KasmVNC/releases).
 
-#### Modul `docker`: Offizielles Docker CE + Compose v2 + Exegol
+#### Module `docker`: Official Docker CE + Compose v2 + Exegol
 
-> **Warum nicht `docker.io` aus dem Kali-Repo?** Das funktioniert zwar, ist aber oft älter und bringt **kein** modernes `docker compose` (v2) mit. `mod_docker` nutzt das offizielle Docker-CE-Repo (gepinnt auf Debian `bookworm`, da Docker kein eigenes `kali-rolling`-Repo anbietet) – aktueller Daemon plus Compose- und Buildx-Plugin aus einer Hand.
+> **Why not `docker.io` from the Kali repo?** It is often older and does not include modern `docker compose` (v2). `mod_docker` installs from the official Docker CE repository (pinned to Debian `bookworm`, since Docker does not publish a `kali-rolling` repo) — giving you a current daemon plus the Compose and Buildx plugins.
 
-- **Achtung pimpmykali-Reihenfolge:** Pimpmykali installiert standardmäßig `docker.io` aus dem Kali-Repo. Im `server`-Profil läuft `pimp` deshalb bewusst **vor** `docker`, sodass `mod_docker` vorhandenes `docker.io` sauber entfernt und durch `docker-ce` ersetzt. Führe nach `mod_docker` nicht nachträglich den Docker-Fix in pimpmykali aus (Paketkonflikt!).
-- **Merksätze zu Docker Compose v2:**
-  - Der Befehl heißt `docker compose` (mit Leerzeichen), **nicht** mehr `docker-compose` (v1, veraltet).
-  - Ein Projekt pro Ordner: `compose.yaml` bzw. `docker-compose.yml` hineinlegen, dann `docker compose up -d` / `docker compose down` / `docker compose ps` / `docker compose logs -f`.
-- **Exegol (`INSTALL_EXEGOL=1`):** Wird automatisch per `pipx` installiert und gibt dir pro Projekt einen sauberen, isolierten Pentest-Container:
+- **pimpmykali ordering:** pimpmykali installs Kali's `docker.io`. In the `server` profile, `pimp` intentionally runs **before** `docker` so `mod_docker` cleanly removes `docker.io` and installs `docker-ce`. Do not run pimpmykali's Docker fix afterwards (package conflict).
+- **Docker Compose v2 basics:**
+  - The command is `docker compose` (space), **not** legacy `docker-compose` (hyphen, v1).
+  - One project per directory: place `compose.yaml` or `docker-compose.yml` inside, then use `docker compose up -d`, `docker compose down`, `docker compose ps`, `docker compose logs -f`.
+- **Exegol (`INSTALL_EXEGOL=1`):** Installed automatically via `pipx` to give you clean, isolated per-engagement containers:
 
   ```bash
-  exegol install            # Basis-Image laden
-  exegol start htb full     # Container "htb" aus dem Full-Image starten
+  exegol install            # pull base image
+  exegol start htb full     # start container "htb" using the full image
   ```
 
-#### Modul `firewall`: UFW – „Zero Trust" oder „Minimal"
+#### Module `firewall`: UFW — Zero-Trust or Minimal
 
-Damit niemand aus dem lokalen Netz oder über eine versehentliche Router-Freigabe an die GUI-Ports (`3389` für RDP, `8444` für KasmVNC) herankommt:
+Prevents LAN hosts or accidental router rules from reaching GUI ports (`3389` for RDP, `8444` for KasmVNC):
 
 - `default deny incoming`, `default allow outgoing`
-- **SSH-Fallback aus dem LAN (`LAN_SUBNET` → Port `22/tcp`):** Damit du dich nie aussperrst, selbst wenn Tailscale offline ist.
-- **Tailscale-Interface (`tailscale0`) komplett erlaubt.**
-- **`FIREWALL_MODE="zerotrust"` (Standard):** GUI-Ports `3389` und `8444` sind im LAN **gesperrt** – Zugriff nur über Tailscale-IP oder SSH-Tunnel.
-- **`FIREWALL_MODE="minimal"`:** Öffnet zusätzlich `3389` und `8444` für `LAN_SUBNET` (bequemer im LAN, weniger dicht).
-- **`UFW_ALLOW_TUN0=1` (optional, Standard `0`):** Erlaubt eingehende Verbindungen über `tun0` (z. B. für Reverse Shells oder HTTP-Server bei HTB/THM/OpenVPN-Engagements). Alternativ manuell bei Bedarf: `sudo ufw allow in on tun0`.
+- **LAN SSH fallback (`LAN_SUBNET` → port `22/tcp`):** Ensures you are never locked out even if Tailscale is down.
+- **Tailscale interface (`tailscale0`) fully allowed.**
+- **`FIREWALL_MODE="zerotrust"` (default):** GUI ports `3389` and `8444` are **blocked on the LAN** — access only over Tailscale or an SSH tunnel.
+- **`FIREWALL_MODE="minimal"`:** Also opens `3389` and `8444` for `LAN_SUBNET` (more convenient on trusted LANs, less strict).
+- **`UFW_ALLOW_TUN0=1` (optional, default `0`):** Allows incoming connections on `tun0` (e.g. for reverse shells or HTTP servers during HTB/THM/OpenVPN engagements). Alternatively allow manually when needed: `sudo ufw allow in on tun0`.
 
-> **Hinweis zu Docker & UFW:** Docker schreibt eigene iptables-Regeln und umgeht UFW, wenn du Container-Ports mit `-p 0.0.0.0:PORT:...` veröffentlichst. Binde Container-Ports immer an `127.0.0.1` (z. B. `-p 127.0.0.1:8080:80`) und erreiche sie per SSH-Tunnel oder Tailscale – dann bleibt nichts ungewollt im LAN offen.
+> **Docker & UFW caveat:** Docker writes its own iptables rules and bypasses UFW when container ports are published on `0.0.0.0` (`-p 8080:80`). Always bind published ports to `127.0.0.1` (`-p 127.0.0.1:8080:80`) and reach them via SSH tunnel or Tailscale so nothing is exposed unintentionally on the LAN.
 
-#### Modul `tailscale`: WireGuard Mesh-VPN + Web-SSH
+#### Module `tailscale`: WireGuard Mesh VPN + Web-SSH
 
-Installiert Tailscale über das offizielle Installationsskript und startet `sudo tailscale up --ssh` (interaktiver Login im Browser, aktiviert gleichzeitig die Tailscale Web-SSH Console).
+Installs Tailscale using the official installer script and runs `sudo tailscale up --ssh` (interactive browser login; also enables the Tailscale Web-SSH Console).
 
 ---
 
-## 5. KI-Agenten (Claude & Gemini) vom Client aus per SSH einbinden
+## 5. Connecting AI Agents (Claude & Gemini) from Your Client Over SSH
 
-Der KI-Agent läuft direkt auf dem Client (z. B. Windows-Host), die Pentest-Tools (`nmap`, `ffuf`, `sqlmap`, `impacket` etc.) liegen isoliert auf dem Kali-Server. Wir bauen eine sichere SSH-Brücke.
+The AI agent runs locally on your client (e.g. Windows/macOS/Linux host), while all pentest tools (`nmap`, `ffuf`, `sqlmap`, `impacket`, etc.) remain isolated on the Kali server behind a dedicated SSH bridge.
 
-**Vorteil:** Der Agent läuft komfortabel auf dem eigenen Rechner, führt aber jeden echten Scan- oder Exploit-Befehl remote über SSH auf dem Kali-Server aus. Der Client bleibt komplett sauber.
+**Benefit:** You work comfortably from your daily machine while every real scan or exploit executes remotely on the Kali server. Your client stays completely clean.
 
-### Schritt 5.1: Passwortlosen SSH-Key zwischen Client und Kali-Server einrichten
+### Step 5.1: Set Up a Passwordless SSH Key
 
-Auf dem Windows-Client (in der PowerShell; unter macOS/Linux analog mit `ssh-copy-id`):
+On a Windows client (PowerShell; on macOS/Linux use `ssh-keygen` + `ssh-copy-id` analogously):
 
 ```powershell
-# Erstellt einen modernen Ed25519 SSH-Key (bei den Fragen 3x Enter für kein Passwort)
+# Create a modern Ed25519 SSH key (press Enter 3x for no passphrase)
 ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\id_kali_server
 
-# Öffentlichen Schlüssel auf den Kali-Server kopieren (100.x.y.z = Tailscale-IP)
+# Copy the public key to the Kali server (100.x.y.z = Tailscale IP)
 type $env:USERPROFILE\.ssh\id_kali_server.pub | ssh kali@100.x.y.z "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
 ```
 
-**SSH-Alias anlegen:** Datei `~/.ssh/config` (Windows: `C:\Users\<Benutzername>\.ssh\config`) öffnen/erstellen und einfügen:
+**Add an SSH host alias:** Open or create `~/.ssh/config` (Windows: `C:\Users\<YourUsername>\.ssh\config`) and add:
 
 ```sshconfig
 Host kali-server
@@ -209,13 +209,13 @@ Host kali-server
     StrictHostKeyChecking accept-new
 ```
 
-**Testen:** `ssh kali-server "whoami && id"`. Kommt sofort `kali` ohne Passwortabfrage, steht die Brücke.
+**Test:** Run `ssh kali-server "whoami && id"`. If it immediately returns `kali` without prompting for a password, the bridge is ready.
 
-### Schritt 5.2: KI-Agenten mit dem Kali-Server verbinden (3 Varianten)
+### Step 5.2: Connect AI Agents to the Kali Server (3 Approaches)
 
-#### Variante A: Über MCP – für Claude Desktop, Cursor, Windsurf & Gemini-Clients
+#### Approach A: Via MCP — Claude Desktop, Cursor, Windsurf & Gemini Clients
 
-Node.js vorausgesetzt (`node -v` prüfen). Konfigurationsdatei des Agenten öffnen (bei Claude Desktop unter Windows: `%APPDATA%\Claude\claude_desktop_config.json`) und SSH-MCP-Server ergänzen:
+Requires Node.js on the client (`node -v`). Open your client's MCP config (for Claude Desktop on Windows: `%APPDATA%\Claude\claude_desktop_config.json`) and add the SSH MCP server:
 
 ```json
 {
@@ -227,110 +227,110 @@ Node.js vorausgesetzt (`node -v` prüfen). Konfigurationsdatei des Agenten öffn
         "ssh-mcp",
         "--host=100.x.y.z",
         "--user=kali",
-        "--key=C:/Users/<Benutzername>/.ssh/id_kali_server"
+        "--key=C:/Users/<YourUsername>/.ssh/id_kali_server"
       ]
     }
   }
 }
 ```
 
-> Im JSON-Pfad normale Schrägstriche `/` statt Backslashes `\` verwenden.
+> Use forward slashes `/` instead of backslashes `\` in JSON file paths.
 
-**Nutzung im Pentest:** „Führe über `kali-server` einen Nmap-Scan (`nmap -sC -sV 10.10.11.24`) im Ordner `~/engagements/htb` aus, lies den Output und schlag mir die nächsten Web-Enumeration-Schritte vor."
+**Example prompt:** "Using `kali-server`, run `nmap -sC -sV 10.10.11.24` inside `~/engagements/htb`, read the output, and suggest the next web enumeration steps."
 
-#### Variante B: Lokaler CLI-Agent (Claude Code / Gemini CLI / Aider) nutzt natives `ssh`
+#### Approach B: Local CLI Agents (Claude Code / Gemini CLI / Aider) via Native `ssh`
 
-Kein MCP-Plugin nötig. Da der Host-Name `kali-server` in der SSH-Config liegt, ruft der Agent direkt `ssh` auf. Anweisung für den Agenten (z. B. in einer `CLAUDE.md` / `GEMINI.md` im Arbeitsordner):
+No MCP plugin required. Because `kali-server` is defined in your SSH config, the agent can invoke `ssh` directly. Add rules in `CLAUDE.md` / `GEMINI.md` in your local workspace:
 
 ```markdown
-# Pentest-Umgebung Regeln
-1. Führe NIEMALS Sicherheits-Scans oder Exploits lokal auf diesem Client aus.
-2. Die komplette Kali-Linux-Pentest-Umgebung ist über den passwortlosen SSH-Host `kali-server` erreichbar.
-3. Um Befehle auf Kali auszuführen, nutze immer das Muster:
-   `ssh kali-server "cd ~/engagements/aktuelles_projekt && <befehl>"`
-4. Frage immer um Bestätigung, bevor du aktive Exploits oder Brute-Force-Tools startest.
+# Pentest Environment Rules
+1. NEVER run security scans or exploits locally on this client machine.
+2. The full Kali Linux pentest environment is reachable over passwordless SSH as `kali-server`.
+3. To execute commands on Kali, always use:
+   `ssh kali-server "cd ~/engagements/current_project && <command>"`
+4. Always ask for confirmation before running active exploits or brute-force tools.
 ```
 
-#### Variante C: Editor Remote-SSH (VS Code / Cursor / Zed)
+#### Approach C: Editor Remote-SSH (VS Code / Cursor / Zed)
 
-Editor über die eingebaute Remote-SSH-Erweiterung mit Host `kali-server` verbinden, Ordner `/home/kali/engagements` öffnen. Der Agent läuft mit Oberfläche auf dem Client, aber Terminal und Dateisystem-Zugriff liegen auf dem Kali-Server.
+Connect your editor's built-in Remote-SSH extension to `kali-server` and open `/home/kali/engagements`. The UI runs locally while terminal execution and filesystem access happen directly on the Kali server.
 
-### Schritt 5.3: Goldene OPSEC-Regeln für KI-Agenten im Pentest
+### Step 5.3: Golden OPSEC Rules for AI Agents on Engagements
 
-- **Human-in-the-Loop (Bestätigungspflicht):** Den Agenten auf echten Kundennetzwerken niemals in den blinden „Auto-Approve/YOLO"-Modus schalten. Ein halluzinierter `rm -rf`-Befehl oder ein aggressiver sqlmap-/DoS-Scan kann Systeme lahmlegen. Jeden Befehl kurz prüfen, bevor du auf Allow/Run klickst.
-- **Kundendaten schützen (`.claudeignore` / `.aiignore`):** Erbeutete Klartext-Passwörter, `ntds.dit`-Dumps oder private Schlüssel auf dem Kali-Server in den Unterordner `loot_sensitive/` legen (wird von `newbox` automatisch mit angelegt) und dem Agenten per Regel/Ignore-Datei verbieten, daraus zu lesen, damit keine sensiblen Kundendaten in Cloud-APIs wandern.
-- **Lange Scans über tmux entkoppeln:** Lange Scans (z. B. `nmap -p-`, `feroxbuster`) reißen bei einem normalen MCP-/SSH-Aufruf oft nach ~2 Minuten per Timeout ab. Den Agenten anweisen, sie im Hintergrund laufen zu lassen und in eine Logdatei zu schreiben:
+- **Human-in-the-loop approval:** Never run an agent in blind auto-approve/YOLO mode on real client networks. A hallucinated `rm -rf` or aggressive `sqlmap`/DoS scan can cause real outages. Review every command before approving it.
+- **Protect sensitive client data (`.claudeignore` / `.aiignore`):** Place captured plaintext credentials, `ntds.dit` dumps, or private keys in `loot_sensitive/` (created automatically by `newbox`) and block AI agents from reading it via ignore files/rules so sensitive client data is never sent to cloud APIs.
+- **Decouple long scans with `tmux`:** Long-running scans (`nmap -p-`, `feroxbuster`) often hit MCP/SSH command timeouts (~2 minutes). Instruct the agent to run them in a detached `tmux` session and log to disk:
 
   ```bash
   ssh kali-server "tmux new-session -d -s scan1 'nmap -p- -oN ~/engagements/htb/nmap_full.txt 10.10.11.24'"
   ```
 
-  Fortschritt prüfen: `ssh kali-server "cat ~/engagements/htb/nmap_full.txt"`.
+  Check progress with: `ssh kali-server "cat ~/engagements/htb/nmap_full.txt"`.
 
 ---
 
-## 6. Täglicher Workflow (Spickzettel)
+## 6. Daily Workflow (Cheatsheet)
 
-Sobald der Server headless läuft (**wichtig: keinen Benutzer lokal an der physischen Konsole eingeloggt lassen, sonst bleibt RDP schwarz!**):
+Once the server is running headless (**important: do not leave a user logged in on the physical console, or RDP will stay black!**):
 
-### Szenario 1: Vom eigenen Rechner / Laptop (voller Komfort + KI-Agent)
+### Scenario 1: From Your Own Machine / Laptop (Full Comfort + AI Agent)
 
-Auf dem Client ist Tailscale installiert und aktiv.
+Tailscale is installed and active on your client.
 
-- **Mit KI-Agent arbeiten:** Agent lokal öffnen (Claude / Gemini). Durch den SSH-Key aus Kapitel 5 steuert er den Server über `ssh kali-server` oder MCP automatisch im Hintergrund.
-- **Manuelles Terminal (90 % der Zeit):** Terminal öffnen und direkt in eine dauerhafte tmux-Sitzung:
+- **AI agent workflow:** Open your local agent (Claude / Gemini). Using the SSH setup from Chapter 5, it executes commands on the server via `ssh kali-server` or MCP.
+- **Manual terminal (90% of the time):** Open your terminal and attach to a persistent `tmux` session:
 
   ```bash
   ssh -t kali-server "tmux new -A -s pentest"
   ```
 
-- **Grafisch (Burp Suite, Browser, BloodHound) + Datei-Sharing:**
-  1. Remotedesktop-Client (z. B. `mstsc.exe` unter Windows) öffnen.
-  2. Tailscale-IP `100.x.y.z` eingeben.
-  3. Unter **Optionen → Lokale Ressourcen** die Zwischenablage aktivieren und unter **Weitere → Laufwerke** nur einen speziellen Austausch-Ordner/USB-Partition wählen (nicht die ganze Systemplatte!).
-  4. Profil als `Kali-Server.rdp` speichern.
-  5. Geteilte Dateien liegen auf dem Kali-Server sofort unter `~/thinclient_drives/`.
+- **GUI (Burp Suite, browser, BloodHound) + file sharing:**
+  1. Open your RDP client (e.g. `mstsc.exe` on Windows).
+  2. Connect to Tailscale IP `100.x.y.z`.
+  3. Under **Show Options → Local Resources**, enable Clipboard and under **More → Drives**, share only a dedicated exchange folder/partition (never your entire system drive!).
+  4. Save the connection profile as `Kali-Server.rdp`.
+  5. Shared files appear immediately on the Kali server under `~/thinclient_drives/`.
 
-### Szenario 2: Vom gesperrten Arbeitsrechner (nur SSH-Client & Browser)
+### Scenario 2: From a Locked-Down Work Machine (SSH Client & Browser Only)
 
-Auf dem Arbeitsrechner darf nichts installiert werden.
+Nothing can be installed on the work machine.
 
-**Weg 1: Über den Browser (Tailscale Web-Console)**
-1. Im Browser `https://login.tailscale.com/admin/machines` öffnen.
-2. Neben dem Kali-Server auf **SSH** klicken.
-3. Terminal-Fenster öffnet sich direkt im Browser – ganz ohne lokale Tools.
+**Method 1: Browser-only (Tailscale Web-Console)**
+1. Open `https://login.tailscale.com/admin/machines` in your browser.
+2. Click **SSH** next to the Kali server.
+3. A terminal opens directly in the browser tab — zero local tools required.
 
-**Weg 2: Nativer SSH-Client + Browser-GUI (= Weg C aus Kapitel 3)**
-1. Terminal starten und SSH-Tunnel für den Web-Desktop aufbauen:
+**Method 2: Native SSH Client + Browser GUI (= Option C from Chapter 3)**
+1. Open a terminal and start the SSH tunnel for the web desktop:
 
    ```bash
-   ssh -L 8444:localhost:8444 kali@<IP-oder-IPv6-des-Servers>
+   ssh -L 8444:localhost:8444 kali@<server-ip-or-ipv6>
    ```
 
-2. In dieser SSH-Sitzung einmal `vncserver` eingeben, falls der KasmVNC-Desktop noch nicht läuft.
-3. Im Browser `https://localhost:8444` aufrufen.
-4. Kompletter grafischer Kali-Desktop im Browser-Tab – inkl. Burp Suite, isoliertem Browser, Zwischenablage und Datei-Upload/Download.
+2. In that SSH session, run `vncserver` if KasmVNC is not already running.
+3. Open `https://localhost:8444` in your browser.
+4. Full graphical Kali desktop in a browser tab — including Burp Suite, isolated browser, clipboard, and file upload/download.
 
 ---
 
-## 7. Sicherheits-Check: Warum der Client geschützt bleibt
+## 7. Security Summary: Why Your Client Stays Protected
 
-- **Komplette Code-Isolation:** Öffnest du in Burp Suite oder im Kali-Browser eine kompromittierte Webseite, oder kompiliert und startet der KI-Agent einen Exploit, läuft dieser Prozess zu 100 % auf dem Kali-Server. Der Client empfängt über RDP/KasmVNC nur einen Videostream aus Pixeln bzw. über SSH reinen Text-Output.
-- **Netzwerk-Isolation:** Ein OpenVPN/WireGuard-Profil für ein Kunden-Engagement oder HackTheBox startest du auf dem Kali-Server. Das Zielnetz sieht nur den Server und kann niemals in das lokale Client-System scannen.
-- **Keine kaputten VM-Updates mehr:** Kein VirtualBox/Hypervisor-Treiber zwischen Host-Updates und Linux-Kernel – Client und Server können jederzeit unabhängig aktualisiert werden.
+- **Full execution isolation:** Opening a compromised website in Burp Suite or the Kali browser, or compiling and running an exploit, executes 100% on the Kali server. Your client only receives pixels over RDP/KasmVNC or text output over SSH.
+- **Network isolation:** Client/HTB OpenVPN or WireGuard tunnels run strictly on the Kali server. Target networks only ever see the Kali server and cannot reach your local client.
+- **No broken VM updates:** No VirtualBox/hypervisor guest drivers sitting between host OS updates and the Linux kernel — client and server update independently.
 
 ---
 
-## Anhang: Schnell-Referenz Docker & Exegol
+## Appendix: Docker & Exegol Quick Reference
 
-| Zweck | Befehl |
+| Purpose | Command |
 |---|---|
-| Version/Setup prüfen | `docker run --rm hello-world` · `docker compose version` |
-| Container im Projektordner starten | `docker compose up -d` |
-| Stoppen + aufräumen | `docker compose down` |
-| Laufende Container (Projekt) | `docker compose ps` |
-| Logs verfolgen | `docker compose logs -f` |
-| Alle laufenden Container systemweit | `docker ps` |
-| Image laden | `docker pull <image>` |
-| Aufräumen (ungenutzte Daten) | `docker system prune` |
-| Exegol-Container starten | `exegol start <name> full` |
+| Verify installation | `docker run --rm hello-world` · `docker compose version` |
+| Start project containers | `docker compose up -d` |
+| Stop & remove project containers | `docker compose down` |
+| List project containers | `docker compose ps` |
+| Follow project logs | `docker compose logs -f` |
+| List all running containers | `docker ps` |
+| Pull an image | `docker pull <image>` |
+| Clean up unused data | `docker system prune` |
+| Start an Exegol container | `exegol start <name> full` |
