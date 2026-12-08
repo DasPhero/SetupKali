@@ -32,6 +32,15 @@ GITHUB_TOKEN=""
 BURP_HOST="127.0.0.1"
 BURP_PORT="8080"
 
+# Caido headless systemd service (autostart on boot): 1 = enabled, 0 = manual only
+CAIDO_SERVICE=1
+# Port for Caido CLI (8081 avoids clashing with Burp Suite on 8080)
+CAIDO_PORT="8081"
+# Bind address for Caido service:
+#   "127.0.0.1" = localhost + SSH port-forwarding only (safest default)
+#   "0.0.0.0"   = also reachable directly via Tailscale / VM NAT or router port-forwarding (guarded by UFW on server profile)
+CAIDO_BIND="127.0.0.1"
+
 # VirtualBox Guest Additions source: "apt" (Kali packages) or "iso" (inserted Guest Additions CD)
 VBOX_MODE="apt"
 
@@ -370,7 +379,7 @@ mod_tools() {
               impacket-scripts responder mitm6 ligolo-ng chisel feroxbuster ffuf gobuster \
               enum4linux-ng kerbrute penelope mimikatz powersploit windows-binaries \
               nishang ldapdomaindump smbmap coercer pspy sqlmap hashcat john hydra \
-              nmap masscan nikto
+              nmap masscan nikto caido-cli caido
 
   local W=$OPT/privesc/windows L=$OPT/privesc/linux P=$OPT/pivot A=$OPT/ad X=$OPT/transfer
   mkdir -p "$W" "$L" "$P" "$A" "$X" "$OPT/web" "$OPT/wordlists"
@@ -435,6 +444,40 @@ EOF
 
   # --- Optional C2s from the guide (06.6)
   if [[ "$INSTALL_C2" == 1 ]]; then apt_install sliver havoc; fi
+
+  # --- Caido headless systemd service (autostart)
+  if [[ "$CAIDO_SERVICE" == 1 ]]; then
+    local caido_bin
+    caido_bin=$(command -v caido-cli 2>/dev/null || true)
+    if [[ -n "$caido_bin" ]]; then
+      cat > /etc/systemd/system/caido.service <<EOF
+[Unit]
+Description=Caido CLI Headless Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$REAL_USER
+Group=$REAL_USER
+WorkingDirectory=$REAL_HOME
+Environment=HOME=$REAL_HOME
+ExecStart=$caido_bin --listen ${CAIDO_BIND}:${CAIDO_PORT} --no-open
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+      systemctl daemon-reload >>"$LOG" 2>&1
+      systemctl enable caido.service >>"$LOG" 2>&1
+      systemctl restart caido.service >>"$LOG" 2>&1 \
+        && ok "Caido service enabled and running on http://${CAIDO_BIND}:${CAIDO_PORT}" \
+        || warn "Caido service created but failed to start (check: journalctl -u caido)"
+    else
+      warn "caido-cli not found; skipping caido.service"
+    fi
+  fi
 
   chmod -R a+rX "$OPT"
   chmod +x "$L"/* "$P"/chisel_* "$A/kerbrute" 2>/dev/null
@@ -700,9 +743,12 @@ mod_firewall() {
   if [[ "$FIREWALL_MODE" == "minimal" ]]; then
     ufw allow from "$LAN_SUBNET" to any port 3389 proto tcp >>"$LOG" 2>&1
     ufw allow from "$LAN_SUBNET" to any port 8444 proto tcp >>"$LOG" 2>&1
-    warn "minimal: RDP (3389) and KasmVNC (8444) are open to $LAN_SUBNET."
+    if [[ "$CAIDO_SERVICE" == 1 ]]; then
+      ufw allow from "$LAN_SUBNET" to any port "$CAIDO_PORT" proto tcp >>"$LOG" 2>&1
+    fi
+    warn "minimal: RDP (3389), KasmVNC (8444), and Caido ($CAIDO_PORT) are open to $LAN_SUBNET."
   else
-    ok "zerotrust: GUI ports (3389, 8444) blocked on LAN. Use Tailscale IP or SSH tunnel (-L 8444:localhost:8444)."
+    ok "zerotrust: GUI/proxy ports (3389, 8444, $CAIDO_PORT) blocked on LAN. Use Tailscale IP or SSH tunnel."
   fi
 
   ufw --force enable >>"$LOG" 2>&1
@@ -790,6 +836,33 @@ sudo timedatectl set-ntp false
 sudo ntpdate -u "$1" || sudo rdate -n "$1"
 EOF
 
+  cat > /usr/local/bin/caido-serve <<EOF
+#!/usr/bin/env bash
+# caido-serve [port]      -> start Caido CLI manually on 127.0.0.1:<port> (default ${CAIDO_PORT})
+# caido-serve --ts [port] -> start Caido CLI manually on your Tailscale IP:<port>
+set -euo pipefail
+command -v caido-cli &>/dev/null || { echo "[-] caido-cli not installed (sudo apt install caido-cli)"; exit 1; }
+
+bind="127.0.0.1"
+port="${CAIDO_PORT}"
+if [[ "\${1:-}" == "--ts" ]]; then
+  bind=\$(tailscale ip -4 2>/dev/null | head -n1 || true)
+  [[ -n "\$bind" ]] || { echo "[-] Tailscale is not connected (refusing to bind to 0.0.0.0)"; exit 1; }
+  port="\${2:-${CAIDO_PORT}}"
+elif [[ "\${1:-}" == "-h" || "\${1:-}" == "--help" ]]; then
+  echo "usage: caido-serve [port] | caido-serve --ts [port]"
+  exit 0
+elif [[ -n "\${1:-}" ]]; then
+  port="\$1"
+fi
+
+echo "[+] Starting caido-cli on http://\${bind}:\${port} (Ctrl+C to stop)"
+if [[ "\$bind" == "127.0.0.1" ]]; then
+  echo "[*] Connect via SSH tunnel: ssh -L \${port}:127.0.0.1:\${port} kali-server"
+fi
+exec caido-cli --listen "\${bind}:\${port}" --no-open
+EOF
+
   cat > /usr/local/bin/kalihelp <<'EOF'
 #!/usr/bin/env bash
 # kalihelp [filter]  ->  lists all helpers and aliases installed by kali-setup
@@ -803,6 +876,7 @@ row "addhost --clean"                 "remove all entries added by addhost"
 row "timesync-dc <dc-ip>"             "sync clock to DC (Kerberos clock skew)"
 row "timesync-dc --restore"           "turn NTP back on"
 row "sudo burp-cert"                  "fetch Burp CA, install for Firefox + system"
+row "caido-serve [--ts] [port]"       "start Caido CLI manually (127.0.0.1 or Tailscale IP)"
 row "kalihelp [filter]"               "this overview"
 echo
 echo "${B}Aliases${N}"
@@ -819,6 +893,7 @@ row "peas"                            "list privesc tools"
 row "vpn <file.ovpn>"                 "start OpenVPN"
 echo
 echo "${B}Remote Server / Docker${N}"
+row "systemctl status caido"          "check auto-started Caido CLI daemon (journalctl -u caido)"
 row "vncserver"                       "start KasmVNC web desktop on :8444 (SSH tunnel)"
 row "tailscale ip -4"                 "show Tailscale IPv4 address"
 row "sudo ufw status verbose"         "inspect active UFW firewall rules"
@@ -834,7 +909,7 @@ row "~/engagements/<platform>/<box>"  "box folders created by newbox"
 } | if [[ -n "${1:-}" ]]; then grep -i --color=never -e "$1" -e $'\e\[1;34m'; else cat; fi
 echo "${D}Log of the setup run: /var/log/kali-setup.log${N}"
 EOF
-  chmod +x /usr/local/bin/{newbox,addhost,timesync-dc,kalihelp}
+  chmod +x /usr/local/bin/{newbox,addhost,timesync-dc,caido-serve,kalihelp}
 
   # --- shell aliases (zsh + bash)
   local rc block

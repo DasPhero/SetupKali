@@ -291,6 +291,17 @@ Tailscale is installed and active on your client.
   4. Save the connection profile as `Kali-Server.rdp`.
   5. Shared files appear immediately on the Kali server under `~/thinclient_drives/`.
 
+- **Caido (Client/Server Web Proxy — auto-started via `caido.service`, no RDP/VNC required!):**
+  `mod_tools` installs `caido-cli` and enables `caido.service` to start automatically on boot (`CAIDO_PORT`, default `8081`; `CAIDO_BIND`, default `127.0.0.1`).
+  - **Via SSH port-forwarding (default `CAIDO_BIND="127.0.0.1"`):**
+    ```bash
+    ssh -L 8081:127.0.0.1:8081 kali-server
+    ```
+    Then open `http://127.0.0.1:8081` in your local browser or **Caido Desktop**.
+  - **Direct over Tailscale (or VM/router port-forwarding):**
+    Set `CAIDO_BIND="0.0.0.0"` in the CONFIG block of `kali-setup.sh` and re-run `sudo ./kali-setup.sh --only tools` (UFW in `zerotrust` mode still blocks LAN access and allows only `tailscale0` + loopback). Then open `http://<tailscale-ip>:8081` directly in your browser or **Caido Desktop**.
+  - **Check status / logs:** `sudo systemctl status caido` · `journalctl -u caido -f`
+
 ### Scenario 2: From a Locked-Down Work Machine (SSH Client & Browser Only)
 
 Nothing can be installed on the work machine.
@@ -301,15 +312,14 @@ Nothing can be installed on the work machine.
 3. A terminal opens directly in the browser tab — zero local tools required.
 
 **Method 2: Native SSH Client + Browser GUI (= Option C from Chapter 3)**
-1. Open a terminal and start the SSH tunnel for the web desktop:
+1. Open a terminal and start the SSH tunnel for the web desktop (and Caido on `8081`, which is already running via `caido.service`):
 
    ```bash
-   ssh -L 8444:localhost:8444 kali@<server-ip-or-ipv6>
+   ssh -L 8444:localhost:8444 -L 8081:127.0.0.1:8081 kali@<server-ip-or-ipv6>
    ```
 
-2. In that SSH session, run `vncserver` if KasmVNC is not already running.
-3. Open `https://localhost:8444` in your browser.
-4. Full graphical Kali desktop in a browser tab — including Burp Suite, isolated browser, clipboard, and file upload/download.
+2. In that SSH session, run `vncserver` if KasmVNC is not already running (`https://localhost:8444`). Caido is already available at `http://127.0.0.1:8081`.
+3. Full graphical Kali desktop and/or native Caido web UI right inside your browser tabs — zero local installations.
 
 ---
 
